@@ -1,0 +1,2 @@
+bugfixes:
+  - rabbitmq_upgrade - check the maintenance mode feature flag on the node given in `node` instead of the default node name, so nodes that are not named `rabbit` are supported (https://github.com/ansible-collections/community.rabbitmq/pull/183).
