@@ -13,4 +13,5 @@ __metaclass__ = type
 #
 # from ansible.module_utils.compat.version import LooseVersion
 
-from ._version import LooseVersion, StrictVersion
+# The names are re-exported for the modules, so pylint sees them as unused here.
+from ._version import LooseVersion, StrictVersion  # pylint: disable=unused-import
