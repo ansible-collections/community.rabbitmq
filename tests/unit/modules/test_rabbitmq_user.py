@@ -227,6 +227,38 @@ class TestRabbitMQUserModule(ModuleTestCase):
             self.assertEqual(user_controller._version, version.StrictVersion(version_num))
             module.run_command.reset_mock()
 
+    @patch('ansible.module_utils.basic.AnsibleModule')
+    def test_status_with_output_before_json_can_be_parsed(self, module):
+        """Messages printed by Erlang before the JSON document must not break the version detection."""
+        module.get_bin_path.return_value = '/rabbitmqctl'
+        module.check_mode = False
+
+        preambles = [
+            '=ERROR REPORT==== 17-Dec-2026::22:16:54.745741 ===\n'
+            'file:path_eval(["/var/lib/rabbitmq","/home/runner/.config/erlang"],".erlang"): permission denied\n\n',
+            '=ERROR REPORT==== 17-Dec-2026::22:16:54.745741 ===\n{error,{eacces,".erlang"}}\n\n',
+        ]
+        for preamble in preambles:
+            module.run_command.return_value = 0, preamble + rabbitmq_3_8_status.replace('version_num', '3.12.1'), ''
+            user_controller = rabbitmq_user.RabbitMqUser(module, 'someuser', 'somepassword', list(), list(), list(), 'rabbit')
+            self.assertEqual(1, module.run_command.call_count)
+            self.assertEqual(user_controller._version, version.StrictVersion('3.12.1'))
+            module.run_command.reset_mock()
+
+    @patch('ansible.module_utils.basic.AnsibleModule')
+    def test_unparseable_status_reports_the_output(self, module):
+        """The failure message must contain the output of `rabbitmqctl status`."""
+        module.get_bin_path.return_value = '/rabbitmqctl'
+        module.check_mode = False
+        module.run_command.return_value = 0, 'something unexpected', ''
+        module.fail_json.side_effect = AnsibleFailJson
+
+        with self.assertRaises(AnsibleFailJson):
+            rabbitmq_user.RabbitMqUser(module, 'someuser', 'somepassword', list(), list(), list(), 'rabbit')
+        msg = module.fail_json.call_args[1]['msg']
+        self.assertTrue(msg.startswith('Could not determine the version of the RabbitMQ server.'))
+        self.assertIn('Output: something unexpected', msg)
+
     @patch('ansible.module_utils.basic.AnsibleModule.get_bin_path')
     @patch('ansible_collections.community.rabbitmq.plugins.modules.rabbitmq_user.RabbitMqUser._exec')
     @patch('ansible_collections.community.rabbitmq.plugins.modules.rabbitmq_user.RabbitMqUser._check_version')

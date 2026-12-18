@@ -1,0 +1,4 @@
+bugfixes:
+  - rabbitmq_user - the RabbitMQ version detection no longer fails when ``rabbitmqctl status --formatter json`` prints something (for example an Erlang error report) before the JSON document,
+    and the "Could not determine the version of the RabbitMQ server" error now includes the reason and the command output
+    (https://github.com/ansible-collections/community.rabbitmq/issues/236).

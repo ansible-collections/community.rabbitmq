@@ -285,6 +285,22 @@ def treat_topic_permissions_for_api(permissions):
             "read": permissions.get('read')}
 
 
+def _parse_json_object(output):
+    """Parse the JSON object in the output of `rabbitmqctl --formatter json`.
+
+    The Erlang runtime can print messages (e.g. an error report) to stdout before the JSON document,
+    so decode from the first `{` that starts a valid JSON object instead of parsing the whole output.
+    """
+    decoder = json.JSONDecoder()
+    start = output.find('{')
+    while start != -1:
+        try:
+            return decoder.raw_decode(output, start)[0]
+        except ValueError:
+            start = output.find('{', start + 1)
+    return json.loads(output)
+
+
 class RabbitMqUser(object):
     def __init__(self, module, username, password, tags, permissions,
                  topic_permissions, node, bulk_permissions=False,
@@ -307,6 +323,7 @@ class RabbitMqUser(object):
         self.existing_tags = None
         self.existing_permissions = dict()
         self.existing_topic_permissions = dict()
+        self._version_errors = list()
         if self.login_host is not None:
             self._rabbitmqctl = module.get_bin_path('rabbitmqctl', False)
             self._version = None
@@ -320,12 +337,14 @@ class RabbitMqUser(object):
         if not version:
             version = self._rabbitmq_version_pre_3_7(fail_on_error=False)
         if not version:
-            self.module.fail_json(msg="Could not determine the version of the RabbitMQ server.")
+            self.module.fail_json(msg="Could not determine the version of the RabbitMQ server. {errors}".format(
+                errors=" ".join(self._version_errors)).strip())
         return version
 
     def _fail(self, msg, stop_execution=False):
         if stop_execution:
             self.module.fail_json(msg=msg)
+        self._version_errors.append(msg)
         # This is a dummy return to prevent linters from throwing errors.
         return None
 
@@ -346,7 +365,7 @@ class RabbitMqUser(object):
                                   "because `rabbitmqctl status` returned no output.",
                               stop_execution=fail_on_error)
         try:
-            status_json = json.loads(output)
+            status_json = _parse_json_object(output)
             if 'rabbitmq_version' in status_json:
                 return Version.StrictVersion(status_json['rabbitmq_version'])
             for application in status_json.get('running_applications', list()):
@@ -358,7 +377,8 @@ class RabbitMqUser(object):
             return self._fail(msg="Could not find RabbitMQ version of `rabbitmqctl status` command.",
                               stop_execution=fail_on_error)
         except ValueError as e:
-            return self._fail(msg="Could not parse output of `rabbitmqctl status` as JSON: {exc}.".format(exc=repr(e)),
+            return self._fail(msg="Could not parse output of `rabbitmqctl status` as JSON: {exc}. "
+                                  "Output: {output}".format(exc=repr(e), output=output),
                               stop_execution=fail_on_error)
 
     def _rabbitmq_version_pre_3_7(self, fail_on_error=False):
