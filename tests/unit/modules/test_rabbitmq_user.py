@@ -532,10 +532,13 @@ class TestRabbitMQUserModule(ModuleTestCase):
         self.assertEqual(user_controller.existing_permissions['/']['configure'], '^$')
         self.assertTrue(user_controller.has_permissions_modifications())
 
-    def _change_tags_with_api(self, **task_args):
+    def _change_tags_with_api(self, hash_in_users_api=True, **task_args):
         """Change the tags of a user with the API and return the user as the server has it after the task."""
         server = {'name': 'someuser', 'password_hash': 'hash of current password',
                   'hashing_algorithm': 'rabbit_password_hashing_sha512', 'tags': ['management']}
+
+        def response(status_code, answer):
+            return type('Response', (object,), {'status_code': status_code, 'ok': True, 'json': lambda self: answer})()
 
         def api(user, method, data=None):
             if method == 'PUT':
@@ -546,12 +549,18 @@ class TestRabbitMQUserModule(ModuleTestCase):
                     server['password_hash'] = data['password_hash']
                     server['hashing_algorithm'] = data['hashing_algorithm']
                 server['tags'] = data['tags'].split(',')
-            return type('Response', (object,), {'status_code': 204 if method == 'PUT' else 200, 'ok': True,
-                                                'json': lambda self: dict(server)})()
+            answer = dict(server)
+            if not hash_in_users_api:
+                del answer['password_hash']
+            return response(204 if method == 'PUT' else 200, answer)
+
+        def definitions(user, method):
+            return response(200, {'users': [{'name': 'guest', 'password_hash': 'other'}, dict(server)]})
 
         user_class = self.module.RabbitMqUser
         with patch('ansible.module_utils.basic.AnsibleModule.get_bin_path'), \
                 patch.object(user_class, 'request_users_api', api), \
+                patch.object(user_class, 'request_definitions_api', definitions, create=True), \
                 patch.object(user_class, '_get_permissions', return_value={}), \
                 patch.object(user_class, '_get_topic_permissions', return_value={}), \
                 patch.object(user_class, 'has_permissions_modifications', return_value=False), \
@@ -565,6 +574,12 @@ class TestRabbitMQUserModule(ModuleTestCase):
 
     def test_api_tags_change_without_password_keeps_password(self):
         server = self._change_tags_with_api()
+        self.assertEqual(server['password_hash'], 'hash of current password')
+        self.assertEqual(server['hashing_algorithm'], 'rabbit_password_hashing_sha512')
+
+    def test_api_tags_change_keeps_password_when_users_api_has_no_hash(self):
+        """RabbitMQ 4.4 and later."""
+        server = self._change_tags_with_api(hash_in_users_api=False)
         self.assertEqual(server['password_hash'], 'hash of current password')
         self.assertEqual(server['hashing_algorithm'], 'rabbit_password_hashing_sha512')
 
