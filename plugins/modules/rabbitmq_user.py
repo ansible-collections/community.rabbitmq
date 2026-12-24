@@ -627,9 +627,28 @@ class RabbitMqUser(object):
             else:
                 self._exec(['clear_password', self.username])
 
+    def get_user_with_password_hash(self):
+        response = self.request_users_api('GET')
+        users = [response.json()] if response.ok else []
+        if users and 'password_hash' not in users[0]:
+            # RabbitMQ 4.4 and later return the password hash only as part of the definitions.
+            response = self.request_definitions_api('GET')
+            users = response.json()['users'] if response.ok else []
+        for user in users:
+            if user['name'] == self.username:
+                return user
+        self.module.fail_json(
+            msg="Error getting the password hash of the user",
+            status=response.status_code
+        )
+
     def set_tags(self):
         if self.login_host is not None:
-            data = {"password": self.password, "tags": self.treat_tags_for_api() or ""}
+            # The API replaces the whole user, so send the current password hash back. Otherwise the password would be
+            # set to the one of the task, or cleared if there is none, regardless of `update_password`.
+            user = self.get_user_with_password_hash()
+            data = {"password_hash": user["password_hash"], "hashing_algorithm": user["hashing_algorithm"],
+                    "tags": self.treat_tags_for_api()}
             response = self.request_users_api('PUT', data)
 
             # Accept both 201 and 204 status codes to ensure compatibility with a wide range of rabbitmq versions.
@@ -801,6 +820,15 @@ class RabbitMqUser(object):
                 method.lower(),
                 self.username,
             )
+            self.module.fail_json(msg=msg, exception=exception)
+        return response
+
+    def request_definitions_api(self, method):
+        url = "%s://%s:%s/api/definitions" % (self.login_protocol, self.login_host, self.login_port)
+        try:
+            response = requests.request(method, url, auth=(self.login_user, self.login_password))
+        except requests.exceptions.RequestException as exception:
+            msg = "Error in HTTP request (method %s) for the definitions in rabbitmq." % method.lower()
             self.module.fail_json(msg=msg, exception=exception)
         return response
 
