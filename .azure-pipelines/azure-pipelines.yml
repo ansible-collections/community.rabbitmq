@@ -207,8 +207,6 @@ stages:
           targets:
             - name: Ubuntu 22.04
               test: ubuntu2204
-            - name: Ubuntu 20.04
-              test: ubuntu2004
 
   - stage: Docker_2_16
     displayName: Docker 2.16
@@ -221,8 +219,6 @@ stages:
           targets:
             - name: Ubuntu 22.04
               test: ubuntu2204
-            - name: Ubuntu 20.04
-              test: ubuntu2004
 
   - stage: Summary
     condition: succeededOrFailed()

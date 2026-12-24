@@ -61,16 +61,11 @@
   ansible.builtin.apt:
     update_cache: true
 
-# Ubuntu > 22.04 uses libssl version > 3
-- name: Select version of libbssl to use
-  ansible.builtin.set_fact:
-    ssl_ver: "{{ 'libssl3' if ansible_distribution_major_version >= '22' else 'libssl1.1' }}"
-
 - name: Install RabbitMQ Erlang dependencies
   ansible.builtin.apt:
     name:
       # Make sure libcrypto new enough for erlang
-      - "{{ ssl_ver }}"
+      - libssl3
       # Base
       - erlang-base
       # TLS
