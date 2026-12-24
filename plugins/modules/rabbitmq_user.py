@@ -629,7 +629,18 @@ class RabbitMqUser(object):
 
     def set_tags(self):
         if self.login_host is not None:
-            data = {"password": self.password, "tags": self.treat_tags_for_api() or ""}
+            # The API replaces the whole user, so send the current password hash back. Otherwise the password would be
+            # set to the one of the task, or cleared if there is none, regardless of `update_password`.
+            response = self.request_users_api('GET')
+            if not response.ok:
+                self.module.fail_json(
+                    msg="Error getting the user",
+                    status=response.status_code,
+                    details=response.text
+                )
+            user = response.json()
+            data = {"password_hash": user["password_hash"], "hashing_algorithm": user["hashing_algorithm"],
+                    "tags": self.treat_tags_for_api()}
             response = self.request_users_api('PUT', data)
 
             # Accept both 201 and 204 status codes to ensure compatibility with a wide range of rabbitmq versions.

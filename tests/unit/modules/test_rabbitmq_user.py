@@ -531,3 +531,47 @@ class TestRabbitMQUserModule(ModuleTestCase):
         self.assertEqual(user_controller.existing_permissions['/']['read'], '^$')
         self.assertEqual(user_controller.existing_permissions['/']['configure'], '^$')
         self.assertTrue(user_controller.has_permissions_modifications())
+
+    def _change_tags_with_api(self, **task_args):
+        """Change the tags of a user with the API and return the user as the server has it after the task."""
+        server = {'name': 'someuser', 'password_hash': 'hash of current password',
+                  'hashing_algorithm': 'rabbit_password_hashing_sha512', 'tags': ['management']}
+
+        def api(user, method, data=None):
+            if method == 'PUT':
+                if 'password' in data:
+                    server['password_hash'] = 'hash of %s' % data['password'] if data['password'] else ''
+                    server['hashing_algorithm'] = 'rabbit_password_hashing_sha256'
+                else:
+                    server['password_hash'] = data['password_hash']
+                    server['hashing_algorithm'] = data['hashing_algorithm']
+                server['tags'] = data['tags'].split(',')
+            return type('Response', (object,), {'status_code': 204 if method == 'PUT' else 200, 'ok': True,
+                                                'json': lambda self: dict(server)})()
+
+        user_class = self.module.RabbitMqUser
+        with patch('ansible.module_utils.basic.AnsibleModule.get_bin_path'), \
+                patch.object(user_class, 'request_users_api', api), \
+                patch.object(user_class, '_get_permissions', return_value={}), \
+                patch.object(user_class, '_get_topic_permissions', return_value={}), \
+                patch.object(user_class, 'has_permissions_modifications', return_value=False), \
+                patch.object(user_class, 'check_password', return_value=False), \
+                set_module_args(dict(user='someuser', login_host='localhost', tags='management,policymaker', **task_args)):
+            with self.assertRaises(AnsibleExitJson) as exc:
+                self.module.main()
+        self._assert(exc.exception, 'changed', True)
+        self.assertEqual(server['tags'], ['management', 'policymaker'])
+        return server
+
+    def test_api_tags_change_without_password_keeps_password(self):
+        server = self._change_tags_with_api()
+        self.assertEqual(server['password_hash'], 'hash of current password')
+        self.assertEqual(server['hashing_algorithm'], 'rabbit_password_hashing_sha512')
+
+    def test_api_tags_change_with_update_password_on_create_keeps_password(self):
+        server = self._change_tags_with_api(password='initial', update_password='on_create')
+        self.assertEqual(server['password_hash'], 'hash of current password')
+
+    def test_api_tags_change_with_update_password_always_changes_password(self):
+        server = self._change_tags_with_api(password='new', update_password='always')
+        self.assertEqual(server['password_hash'], 'hash of new')
