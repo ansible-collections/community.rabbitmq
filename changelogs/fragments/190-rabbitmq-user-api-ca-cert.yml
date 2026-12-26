@@ -1,0 +1,2 @@
+minor_changes:
+  - rabbitmq_user - add ``ca_cert`` option to verify SSL connections to the RabbitMQ management API when using HTTPS (https://github.com/ansible-collections/community.rabbitmq/issues/190).

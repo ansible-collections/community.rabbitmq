@@ -134,6 +134,12 @@ options:
       - Login password of the management API.
     type: str
     version_added: '1.3.0'
+  ca_cert:
+    description:
+      - CA certificate to verify SSL connection to management API.
+      - Only used when managing users through the RabbitMQ management API.
+    type: path
+    version_added: '1.8.0'
 notes:
   - This module will attempt to import the requests python library U(https://requests.readthedocs.io/).
   - This library is required when utilizing the API functionality of this module.
@@ -201,6 +207,19 @@ EXAMPLES = r'''
     state: present
 
 
+- name: Add a user using the API with a custom CA certificate
+  community.rabbitmq.rabbitmq_user:
+    user: joe
+    password: changeme
+    tags: monitoring
+    login_protocol: https
+    login_host: rmqbroker.fqdn.com
+    login_port: 15671
+    login_user: admin
+    login_password: changeadmin
+    ca_cert: certs/some.internalCA.com.crt
+    state: present
+
 - name: Remove a user using the API
   community.rabbitmq.rabbitmq_user:
     user: joe
@@ -217,6 +236,7 @@ EXAMPLES = r'''
 
 import ansible_collections.community.rabbitmq.plugins.module_utils.version as Version  # noqa: E402
 import json  # noqa: E402
+import os  # noqa: E402
 import re  # noqa: E402
 
 from ansible.module_utils.six.moves.urllib import parse as urllib_parse
@@ -289,7 +309,7 @@ class RabbitMqUser(object):
     def __init__(self, module, username, password, tags, permissions,
                  topic_permissions, node, bulk_permissions=False,
                  login_protocol=None, login_host=None, login_port=None,
-                 login_user=None, login_password=None):
+                 login_user=None, login_password=None, ca_cert=None):
         self.module = module
         self.username = username
         self.password = password or ''
@@ -303,11 +323,15 @@ class RabbitMqUser(object):
         self.login_port = login_port
         self.login_user = login_user
         self.login_password = login_password
+        self.ca_cert = ca_cert
 
         self.existing_tags = None
         self.existing_permissions = dict()
         self.existing_topic_permissions = dict()
         if self.login_host is not None:
+            if self.ca_cert is not None and not os.path.exists(self.ca_cert):
+                self.module.fail_json(
+                    msg="CA certificate path '%s' does not exist." % self.ca_cert)
             self._rabbitmqctl = module.get_bin_path('rabbitmqctl', False)
             self._version = None
         else:
@@ -467,7 +491,8 @@ class RabbitMqUser(object):
             try:
                 response = requests.get(self.get_permissions_api_url_builder(self.username),
                                         auth=(self.login_user,
-                                              self.login_password))
+                                              self.login_password),
+                                        verify=self.ca_cert)
             except requests.exceptions.RequestException as exception:
                 msg = ("Error trying to request topic permissions "
                        "of the user %s info in rabbitmq.") % (self.username)
@@ -517,7 +542,8 @@ class RabbitMqUser(object):
             try:
                 response = requests.get(self.get_topic_permissions_api_url_builder(self.username),
                                         auth=(self.login_user,
-                                              self.login_password))
+                                              self.login_password),
+                                        verify=self.ca_cert)
             except requests.exceptions.RequestException as exception:
                 msg = ("Error trying to request permissions "
                        "of the user %s info in rabbitmq.") % (self.username)
@@ -566,7 +592,8 @@ class RabbitMqUser(object):
                 self.login_host,
                 self.login_port)
             try:
-                response = requests.get(url, auth=(self.username, self.password))
+                response = requests.get(url, auth=(self.username, self.password),
+                                        verify=self.ca_cert)
             except requests.exceptions.RequestException as exception:
                 msg = ("Error trying to request permissions "
                        "of the user %s info in rabbitmq.") % (self.username)
@@ -795,7 +822,8 @@ class RabbitMqUser(object):
     def request_users_api(self, method, data=None):
         try:
             response = requests.request(method, self.users_api_url_builder(self.username),
-                                        auth=(self.login_user, self.login_password), json=data)
+                                        auth=(self.login_user, self.login_password),
+                                        verify=self.ca_cert, json=data)
         except requests.exceptions.RequestException as exception:
             msg = "Error in HTTP request (method %s) for user %s in rabbitmq." % (
                 method.lower(),
@@ -807,7 +835,8 @@ class RabbitMqUser(object):
     def request_permissions_api(self, method, vhost=None, data=None):
         try:
             response = requests.request(method, self.permissions_api_url_builder(self.username, vhost),
-                                        auth=(self.login_user, self.login_password), json=data)
+                                        auth=(self.login_user, self.login_password),
+                                        verify=self.ca_cert, json=data)
         except requests.exceptions.RequestException as exception:
             msg = "Error in HTTP request (method %s) for user's permission %s in rabbitmq." % (
                 method.lower(),
@@ -819,7 +848,8 @@ class RabbitMqUser(object):
     def request_topic_permissions_api(self, method, vhost=None, data=None):
         try:
             response = requests.request(method, self.topic_permissions_api_url_builder(self.username, vhost),
-                                        auth=(self.login_user, self.login_password), json=data)
+                                        auth=(self.login_user, self.login_password),
+                                        verify=self.ca_cert, json=data)
         except requests.exceptions.RequestException as exception:
             msg = "Error in HTTP request (method %s) for topic permission for user %s in rabbitmq." % (
                 method.lower(),
@@ -848,7 +878,8 @@ def main():
         login_host=dict(type="str"),
         login_port=dict(type="str", default="15672"),
         login_user=dict(type="str", no_log=True),
-        login_password=dict(type="str", no_log=True)
+        login_password=dict(type="str", no_log=True),
+        ca_cert=dict(type="path")
     )
     module = AnsibleModule(
         argument_spec=arg_spec,
@@ -873,6 +904,7 @@ def main():
     login_port = module.params['login_port']
     login_user = module.params['login_user']
     login_password = module.params['login_password']
+    ca_cert = module.params['ca_cert']
 
     if permissions:
         vhosts = [permission.get('vhost', '/') for permission in permissions]
@@ -918,7 +950,7 @@ def main():
                                  topic_permissions, node,
                                  bulk_permissions=bulk_permissions, login_protocol=login_protocol,
                                  login_host=login_host, login_port=login_port, login_user=login_user,
-                                 login_password=login_password)
+                                 login_password=login_password, ca_cert=ca_cert)
 
     result = dict(changed=False, user=username, state=state)
     if rabbitmq_user.get():
