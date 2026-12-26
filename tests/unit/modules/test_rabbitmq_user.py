@@ -3,6 +3,9 @@
 from __future__ import (absolute_import, division, print_function)
 __metaclass__ = type
 
+import os
+import tempfile
+
 from ansible_collections.community.rabbitmq.plugins.module_utils import version
 from ansible_collections.community.rabbitmq.plugins.modules import rabbitmq_user
 from ansible.module_utils import six
@@ -13,7 +16,7 @@ if six.PY3:
 else:
     from itertools import izip_longest as zip_longest
 
-from ansible_collections.community.rabbitmq.tests.unit.compat.mock import patch
+from ansible_collections.community.rabbitmq.tests.unit.compat.mock import MagicMock, patch
 from ansible_collections.community.rabbitmq.tests.unit.modules.utils import AnsibleExitJson, AnsibleFailJson, ModuleTestCase, set_module_args
 
 from ansible_collections.community.rabbitmq.tests.unit.modules.rabbitmq_user_fixtures import (
@@ -37,6 +40,12 @@ class TestRabbitMQUserModule(ModuleTestCase):
 
     def tearDown(self):
         super(TestRabbitMQUserModule, self).tearDown()
+
+    def _create_ca_cert_file(self):
+        fd, path = tempfile.mkstemp(suffix='.pem')
+        os.close(fd)
+        self.addCleanup(os.remove, path)
+        return path
 
     def _assert(self, exc, attribute, expected_value, msg=''):
         value = exc.message[attribute] if hasattr(exc, attribute) else exc.args[0][attribute]
@@ -174,6 +183,159 @@ class TestRabbitMQUserModule(ModuleTestCase):
             except AnsibleExitJson as e:
                 self._assert(e, 'changed', False)
                 self._assert(e, 'state', 'present')
+
+    @patch('ansible_collections.community.rabbitmq.plugins.modules.rabbitmq_user.requests.request')
+    @patch('ansible_collections.community.rabbitmq.plugins.modules.rabbitmq_user.requests.get')
+    def test_api_requests_use_ca_cert(self, mock_get, mock_request):
+        ca_cert = self._create_ca_cert_file()
+
+        def request_side_effect(method, url, **kwargs):
+            response = MagicMock()
+            response.ok = True
+            response.status_code = 200 if method == 'GET' else 201
+            response.json.return_value = []
+            return response
+
+        def get_side_effect(url, **kwargs):
+            response = MagicMock()
+            response.ok = True
+            response.status_code = 200
+            response.json.return_value = []
+            return response
+
+        mock_request.side_effect = request_side_effect
+        mock_get.side_effect = get_side_effect
+
+        with set_module_args({
+            'user': 'someuser',
+            'password': 'somepassword',
+            'state': 'present',
+            'login_protocol': 'https',
+            'login_host': 'rabbit.example.com',
+            'login_port': '15671',
+            'login_user': 'admin',
+            'login_password': 'secret',
+            'ca_cert': ca_cert,
+        }):
+            with self.assertRaises(AnsibleExitJson) as exc:
+                self.module.main()
+
+        self._assert(exc.exception, 'changed', True)
+        self._assert(exc.exception, 'state', 'present')
+        self.assertEqual(mock_request.call_count, 4)
+        self.assertEqual(mock_get.call_count, 2)
+        for call in mock_request.call_args_list + mock_get.call_args_list:
+            self.assertEqual(call.kwargs.get('verify'), ca_cert)
+
+    @patch('ansible_collections.community.rabbitmq.plugins.modules.rabbitmq_user.requests.request')
+    @patch('ansible_collections.community.rabbitmq.plugins.modules.rabbitmq_user.requests.get')
+    def test_api_requests_use_default_verification_without_ca_cert(self, mock_get, mock_request):
+        def request_side_effect(method, url, **kwargs):
+            response = MagicMock()
+            response.ok = True
+            response.status_code = 200 if method == 'GET' else 201
+            response.json.return_value = []
+            return response
+
+        def get_side_effect(url, **kwargs):
+            response = MagicMock()
+            response.ok = True
+            response.status_code = 200
+            response.json.return_value = []
+            return response
+
+        mock_request.side_effect = request_side_effect
+        mock_get.side_effect = get_side_effect
+
+        with set_module_args({
+            'user': 'someuser',
+            'password': 'somepassword',
+            'state': 'present',
+            'login_protocol': 'https',
+            'login_host': 'rabbit.example.com',
+            'login_port': '15671',
+            'login_user': 'admin',
+            'login_password': 'secret',
+        }):
+            with self.assertRaises(AnsibleExitJson) as exc:
+                self.module.main()
+
+        self._assert(exc.exception, 'changed', True)
+        self._assert(exc.exception, 'state', 'present')
+        self.assertEqual(mock_request.call_count, 4)
+        self.assertEqual(mock_get.call_count, 2)
+        for call in mock_request.call_args_list + mock_get.call_args_list:
+            self.assertIsNone(call.kwargs.get('verify'))
+
+    @patch('ansible_collections.community.rabbitmq.plugins.modules.rabbitmq_user.requests.request')
+    @patch('ansible_collections.community.rabbitmq.plugins.modules.rabbitmq_user.requests.get')
+    def test_api_check_password_uses_ca_cert(self, mock_get, mock_request):
+        ca_cert = self._create_ca_cert_file()
+        users_response = MagicMock()
+        users_response.ok = True
+        users_response.status_code = 200
+        users_response.json.return_value = [{'name': 'someuser', 'tags': ['management']}]
+        mock_request.return_value = users_response
+
+        def get_side_effect(url, **kwargs):
+            response = MagicMock()
+            response.ok = True
+            response.status_code = 200
+            if url.endswith('/api/users/someuser/permissions'):
+                response.json.return_value = [
+                    {'vhost': '/', 'configure': '^$', 'write': '^$', 'read': '^$'}
+                ]
+            elif url.endswith('/api/users/someuser/topic-permissions'):
+                response.json.return_value = []
+            else:
+                response.json.return_value = {'user': 'someuser'}
+            return response
+
+        mock_get.side_effect = get_side_effect
+
+        with set_module_args({
+            'user': 'someuser',
+            'password': 'somepassword',
+            'tags': 'management',
+            'state': 'present',
+            'update_password': 'always',
+            'login_protocol': 'https',
+            'login_host': 'rabbit.example.com',
+            'login_port': '15671',
+            'login_user': 'admin',
+            'login_password': 'secret',
+            'ca_cert': ca_cert,
+        }):
+            with self.assertRaises(AnsibleExitJson) as exc:
+                self.module.main()
+
+        self._assert(exc.exception, 'changed', False)
+        self._assert(exc.exception, 'state', 'present')
+        self.assertEqual(mock_request.call_count, 1)
+        self.assertEqual(mock_get.call_count, 3)
+        urls = [call.args[0] for call in mock_get.call_args_list]
+        self.assertIn('https://rabbit.example.com:15671/api/whoami', urls)
+        for call in mock_request.call_args_list + mock_get.call_args_list:
+            self.assertEqual(call.kwargs.get('verify'), ca_cert)
+
+    def test_missing_ca_cert_fails(self):
+        ca_cert = '/nonexistent/does-not-exist-ca.pem'
+        with set_module_args({
+            'user': 'someuser',
+            'password': 'somepassword',
+            'state': 'present',
+            'login_protocol': 'https',
+            'login_host': 'rabbit.example.com',
+            'login_port': '15671',
+            'login_user': 'admin',
+            'login_password': 'secret',
+            'ca_cert': ca_cert,
+        }):
+            with self.assertRaises(AnsibleFailJson) as exc:
+                self.module.main()
+
+        self._assert(exc.exception, 'failed', True)
+        self._assert(exc.exception, 'msg', "CA certificate path '%s' does not exist." % ca_cert)
 
     @patch('ansible.module_utils.basic.AnsibleModule')
     def test_status_can_be_parsed(self, module):
