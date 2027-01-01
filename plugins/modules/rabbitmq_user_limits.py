@@ -129,7 +129,7 @@ class RabbitMqUserLimits(object):
     def list(self):
         self._assert_version()
 
-        exec_result = self._exec(['list_user_limits', '--user', self._user], False)
+        exec_result = self._exec(['list_user_limits', '--user', self._user], force_exec_in_check_mode=True)
         max_connections = None
         max_channels = None
         if exec_result:

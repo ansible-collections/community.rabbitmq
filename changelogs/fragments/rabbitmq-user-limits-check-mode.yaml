@@ -1,0 +1,2 @@
+bugfixes:
+  - rabbitmq_user_limits - read existing user limits in check mode so changes are accurately predicted for present and absent states.
